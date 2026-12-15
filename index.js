@@ -10,6 +10,30 @@ const VERSION = "2.0.4";
 const POWERED_BY = "MANIFESTHUB";
 const MANIFESTHUB_API_KEY = process.env.MANIFESTHUB_API_KEY || "";
 
+function loadJsonMap(fileName) {
+  const candidates = [
+    path.join(ASSETS_DIR, fileName),
+    path.join(__dirname, fileName)
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      try {
+        const raw = fs.readFileSync(filePath, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch (err) {
+        console.warn(`Failed to parse ${fileName} at ${filePath}:`, err && err.message ? err.message : err);
+      }
+    }
+  }
+  return {};
+}
+
+const APP_ACCESS_TOKENS = loadJsonMap("appaccesstokens.json");
+const DEPOT_KEYS = loadJsonMap("depotkeys.json");
+
 const GAMES = [
   { appId: "2358720", name: "Black Myth: Wukong", depots: 6, denuvo: true },
   { appId: "1245620", name: "Elden Ring", depots: 8, denuvo: false },
@@ -27,16 +51,31 @@ app.use((req, res, next) => {
   next();
 });
 
+function getDepotKeyForId(depotId) {
+  const key = String(depotId || "").trim();
+  if (!key) return null;
+  return Object.prototype.hasOwnProperty.call(DEPOT_KEYS, key) ? DEPOT_KEYS[key] : null;
+}
+
+function getAppAccessToken(appId) {
+  const id = String(appId || "").trim();
+  if (!id) return null;
+  return Object.prototype.hasOwnProperty.call(APP_ACCESS_TOKENS, id) ? APP_ACCESS_TOKENS[id] : null;
+}
+
 function buildGameRecord(rawAppId, known = null) {
   const appId = String(rawAppId || "").replace(/\D/g, "");
   if (!appId) return null;
   const depots = known ? known.depots : 2;
   const denuvo = known ? Boolean(known.denuvo) : false;
+  const accessToken = getAppAccessToken(appId);
   return {
     appId,
     name: known ? known.name : `Steam App ${appId}`,
     depots,
     denuvo,
+    accessToken,
+    hasAccessToken: Boolean(accessToken),
     version: VERSION,
     poweredBy: POWERED_BY,
     url: `/games/${appId}`,
@@ -310,7 +349,31 @@ app.get("/api/meta", (req, res) => {
   res.json({
     version: VERSION,
     poweredBy: POWERED_BY,
-    gamesCount: GAMES.length
+    gamesCount: GAMES.length,
+    appTokensLoaded: Object.keys(APP_ACCESS_TOKENS).length,
+    depotKeysLoaded: Object.keys(DEPOT_KEYS).length
+  });
+});
+
+app.get("/api/lookup", (req, res) => {
+  const appId = String(req.query.appId || req.query.appid || "").replace(/\D/g, "");
+  const depotId = String(req.query.depotId || req.query.depotid || "").replace(/\D/g, "");
+  const manifestId = String(req.query.manifestId || req.query.manifestid || "").trim();
+
+  const accessToken = appId ? getAppAccessToken(appId) : null;
+  const depotKey = depotId ? getDepotKeyForId(depotId) : null;
+
+  res.json({
+    ok: true,
+    version: VERSION,
+    poweredBy: POWERED_BY,
+    appId: appId || null,
+    accessToken,
+    hasAccessToken: Boolean(accessToken),
+    depotId: depotId || null,
+    depotKey,
+    hasDepotKey: Boolean(depotKey),
+    manifestId: manifestId || null
   });
 });
 
@@ -391,6 +454,7 @@ function handleGameRoute(req, res) {
 
   const known = GAMES.find((g) => g.appId === digits) || null;
   const record = buildGameRecord(digits, known);
+  const tokenLine = record.accessToken ? `\n-- Access Token: ${record.accessToken}` : "";
 
   res.type("html").send(renderSubPage({
     title: `${record.name} (${record.appId})`,
@@ -406,13 +470,14 @@ function handleGameRoute(req, res) {
       <pre>addappid(${record.appId})
 -- VERSION: ${VERSION}
 -- POWERED_BY: ${POWERED_BY}
--- Depots indexed: ${record.depots}</pre>
+-- Depots indexed: ${record.depots}${tokenLine}</pre>
       <div class="panel">
-        <h3 style="margin-top:0;">ManifestHub Lookup</h3>
-        <input type="text" id="depot-input" placeholder="Depot ID (e.g. 2358721)"/>
-        <input type="text" id="manifest-input" placeholder="Manifest ID"/>
+        <h3 style="margin-top:0;">Depot Key &amp; ManifestHub Lookup</h3>
+        <input type="text" id="depot-input" placeholder="Depot ID (e.g. 785481)"/>
+        <input type="text" id="manifest-input" placeholder="Manifest ID (optional for key)"/>
+        <button type="button" id="depot-key-btn">Check Depot Key</button>
         <button type="button" id="manifest-btn">Fetch Manifest</button>
-        <pre id="manifest-out" style="margin-top:12px;">Enter a depotid and manifestid to query /api/manifest.</pre>
+        <pre id="manifest-out" style="margin-top:12px;">Enter a Depot ID to check depotkeys.json, or enter both Depot ID and Manifest ID to query /api/manifest.</pre>
       </div>
       <script>
         (function () {
@@ -442,8 +507,24 @@ function handleGameRoute(req, res) {
           });
           refresh();
 
+          var kBtn = document.getElementById("depot-key-btn");
           var mBtn = document.getElementById("manifest-btn");
           var mOut = document.getElementById("manifest-out");
+
+          if (kBtn && mOut) {
+            kBtn.addEventListener("click", function () {
+              var d = encodeURIComponent((document.getElementById("depot-input").value || "").trim());
+              if (!d) {
+                mOut.textContent = "Please enter a Depot ID.";
+                return;
+              }
+              fetch("/api/lookup?appId=${record.appId}&depotId=" + d)
+                .then(function (r) { return r.json(); })
+                .then(function (data) { mOut.textContent = JSON.stringify(data, null, 2); })
+                .catch(function (err) { mOut.textContent = "Lookup failed: " + err; });
+            });
+          }
+
           if (mBtn && mOut) {
             mBtn.addEventListener("click", function () {
               var d = encodeURIComponent((document.getElementById("depot-input").value || "").trim());
@@ -474,7 +555,7 @@ app.get("/changelog", (req, res) => {
     tag: "CHANGELOG",
     subtitle: `VERSION: ${VERSION} • POWERED_BY: ${POWERED_BY}`,
     bodyHtml: `
-      <div class="panel"><strong>v2.0.4</strong> &mdash; POWERED_BY: MANIFESTHUB; added /api/manifest endpoint and /games/:appId lookup.</div>
+      <div class="panel"><strong>v2.0.4</strong> &mdash; POWERED_BY: MANIFESTHUB; added /api/manifest endpoint, /api/lookup with assets JSON maps, and /games/:appId lookup.</div>
       <div class="panel"><strong>v2.0.3</strong> &mdash; Updated AppID lookup endpoint (/api/game) and dynamic game pages.</div>
     `
   }));
