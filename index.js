@@ -6,25 +6,55 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const ASSETS_DIR = path.join(__dirname, "assets");
 
-function buildGameRecord(rawAppId) {
+const VERSION = "2.0.4";
+const POWERED_BY = "MANIFESTHUB";
+const MANIFESTHUB_API_KEY = process.env.MANIFESTHUB_API_KEY || "";
+
+const GAMES = [
+  { appId: "2358720", name: "Black Myth: Wukong", depots: 6, denuvo: true },
+  { appId: "1245620", name: "Elden Ring", depots: 8, denuvo: false },
+  { appId: "1091500", name: "Cyberpunk 2077", depots: 12, denuvo: false },
+  { appId: "1817190", name: "Marvel Rivals", depots: 4, denuvo: false },
+  { appId: "553850", name: "Helldivers 2", depots: 7, denuvo: false },
+  { appId: "2567870", name: "Phantom Blade Zero", depots: 3, denuvo: false },
+  { appId: "1172470", name: "Apex Legends", depots: 5, denuvo: false },
+  { appId: "962400", name: "Custom Indexed Depot #962400", depots: 4, denuvo: false }
+];
+
+app.use((req, res, next) => {
+  res.setHeader("X-DexLua-Version", VERSION);
+  res.setHeader("X-Powered-By", POWERED_BY);
+  next();
+});
+
+function buildGameRecord(rawAppId, known = null) {
   const appId = String(rawAppId || "").replace(/\D/g, "");
   if (!appId) return null;
+  const depots = known ? known.depots : 2;
+  const denuvo = known ? Boolean(known.denuvo) : false;
   return {
     appId,
-    name: `Steam App ${appId}`,
+    name: known ? known.name : `Steam App ${appId}`,
+    depots,
+    denuvo,
+    version: VERSION,
+    poweredBy: POWERED_BY,
     url: `/games/${appId}`,
     headerUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
   };
 }
 
 function findGameMatches(rawQuery) {
-  const q = String(rawQuery || "").trim();
+  const q = String(rawQuery || "").trim().toLowerCase();
   const digits = q.replace(/\D/g, "");
-  const matches = [];
 
-  if (digits) {
-    const item = buildGameRecord(digits);
-    if (item) matches.push(item);
+  let matches = q
+    ? GAMES.filter((g) => g.appId.includes(q) || g.name.toLowerCase().includes(q)).map((g) => buildGameRecord(g.appId, g))
+    : GAMES.map((g) => buildGameRecord(g.appId, g));
+
+  if (digits && !matches.some((g) => g.appId === digits)) {
+    const known = GAMES.find((g) => g.appId === digits) || null;
+    matches = [buildGameRecord(digits, known), ...matches];
   }
 
   return { q, matches };
@@ -89,20 +119,23 @@ function buildSearchFallbackScript() {
         html += items.slice(0, 6).map(function (g) {
           return '<a href="' + g.url + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#f1f5f9;text-decoration:none;font-size:14px;border-bottom:1px solid rgba(255,255,255,0.05);">' +
             '<span><strong>' + g.name + '</strong> <span style="color:#94a3b8;font-family:monospace;font-size:12px;">#' + g.appId + '</span></span>' +
-            '<span style="color:#00e5ff;font-size:12px;font-family:monospace;">Open -></span>' +
+            '<span style="color:#00e5ff;font-size:12px;font-family:monospace;">' + g.depots + ' depots -></span>' +
           '</a>';
         }).join("");
       }
 
-      if (!html && digits) {
-        html = '<a href="/games/' + digits + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#67f3ff;text-decoration:none;font-size:14px;">' +
-          '<span>Open AppID <strong>' + digits + '</strong></span>' +
-          '<span style="font-size:12px;font-family:monospace;">Go -></span>' +
-        '</a>';
+      if (digits) {
+        var alreadyListed = items && items.some(function (g) { return g.appId === digits; });
+        if (!alreadyListed) {
+          html += '<a href="/games/' + digits + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#67f3ff;text-decoration:none;font-size:14px;">' +
+            '<span>Open AppID <strong>' + digits + '</strong></span>' +
+            '<span style="font-size:12px;font-family:monospace;">Go -></span>' +
+          '</a>';
+        }
       }
 
       if (!html) {
-        html = '<div style="padding:10px 12px;color:#94a3b8;font-size:13px;">Enter a numeric Steam AppID to open /games/&lt;app_id&gt;.</div>';
+        html = '<div style="padding:10px 12px;color:#94a3b8;font-size:13px;">No matching game found. Type a title or paste a numeric AppID.</div>';
       }
 
       resultsBox.innerHTML = html;
@@ -177,6 +210,8 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="version" content="${VERSION}"/>
+  <meta name="powered-by" content="${POWERED_BY}"/>
   <title>${title} - DexLua</title>
   <style>
     :root { --accent: #00e5ff; --bg: #08090d; --surface: #0f111a; }
@@ -192,7 +227,9 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
     p.sub { color: #94a3b8; margin: 0 0 22px; }
     .panel { background: #08090d; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 16px; margin-top: 14px; color: #cbd5e1; }
     pre { background: #08090d; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 16px; overflow-x: auto; color: #67f3ff; }
+    input { background: #08090d; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 8px 12px; font-family: monospace; margin-right: 8px; margin-bottom: 8px; }
     button { background: var(--accent); color: #041014; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+    .meta-foot { margin-top: 20px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #64748b; }
   </style>
 </head>
 <body>
@@ -213,6 +250,7 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
       <h1>${title}</h1>
       <p class="sub">${subtitle}</p>
       ${bodyHtml}
+      <div class="meta-foot">VERSION: ${VERSION} &bull; POWERED_BY: ${POWERED_BY}</div>
     </div>
   </div>
 </body>
@@ -268,9 +306,19 @@ app.get("/", (req, res) => {
   res.type("html").send(injected);
 });
 
+app.get("/api/meta", (req, res) => {
+  res.json({
+    version: VERSION,
+    poweredBy: POWERED_BY,
+    gamesCount: GAMES.length
+  });
+});
+
 app.get("/api/suggest", (req, res) => {
   const { q, matches } = findGameMatches(req.query.q);
   res.json({
+    version: VERSION,
+    poweredBy: POWERED_BY,
     query: q,
     count: matches.length,
     suggestions: matches
@@ -280,22 +328,74 @@ app.get("/api/suggest", (req, res) => {
 app.get("/api/game", (req, res) => {
   const { q, matches } = findGameMatches(req.query.q);
   res.json({
+    version: VERSION,
+    poweredBy: POWERED_BY,
     query: q,
     count: matches.length,
     games: matches
   });
 });
 
+app.get("/api/manifest", async (req, res) => {
+  const depotId = String(req.query.depotid || "").trim();
+  const manifestId = String(req.query.manifestid || "").trim();
+
+  if (!MANIFESTHUB_API_KEY) {
+    return res.status(500).json({
+      ok: false,
+      version: VERSION,
+      poweredBy: POWERED_BY,
+      error: "MANIFESTHUB_API_KEY environment variable is not configured."
+    });
+  }
+
+  if (!depotId || !manifestId) {
+    return res.status(400).json({
+      ok: false,
+      version: VERSION,
+      poweredBy: POWERED_BY,
+      error: "Both depotid and manifestid query parameters are required."
+    });
+  }
+
+  const targetUrl =
+    `https://api.manifesthub2.filegear-sg.me/manifest?apikey=${encodeURIComponent(MANIFESTHUB_API_KEY)}` +
+    `&depotid=${encodeURIComponent(depotId)}&manifestid=${encodeURIComponent(manifestId)}`;
+
+  try {
+    const upstream = await fetch(targetUrl);
+    const contentType = upstream.headers.get("content-type") || "application/octet-stream";
+    const buf = Buffer.from(await upstream.arrayBuffer());
+
+    res.status(upstream.status);
+    res.setHeader("X-Manifest-DepotId", depotId);
+    res.setHeader("X-Manifest-Id", manifestId);
+    res.type(contentType);
+    return res.send(buf);
+  } catch (err) {
+    return res.status(502).json({
+      ok: false,
+      version: VERSION,
+      poweredBy: POWERED_BY,
+      error: "Failed to reach ManifestHub endpoint",
+      details: err && err.message ? err.message : String(err)
+    });
+  }
+});
+
 function handleGameRoute(req, res) {
-  const record = buildGameRecord(req.params.appId);
-  if (!record) {
+  const digits = String(req.params.appId || "").replace(/\D/g, "");
+  if (!digits) {
     return res.status(400).send("Invalid AppID");
   }
+
+  const known = GAMES.find((g) => g.appId === digits) || null;
+  const record = buildGameRecord(digits, known);
 
   res.type("html").send(renderSubPage({
     title: `${record.name} (${record.appId})`,
     tag: `APPID // ${record.appId}`,
-    subtitle: `Route: /games/${record.appId}`,
+    subtitle: `Indexed Depots: ${record.depots} • Route: /games/${record.appId}`,
     bodyHtml: `
       <img src="${record.headerUrl}" alt="${record.name}" style="border-radius:10px;margin:12px 0;max-width:460px;"/>
       <div style="margin:12px 0;">
@@ -304,11 +404,20 @@ function handleGameRoute(req, res) {
       </div>
       <h3>Lua Script Preview</h3>
       <pre>addappid(${record.appId})
--- Generated for AppID ${record.appId} via DexLua</pre>
+-- VERSION: ${VERSION}
+-- POWERED_BY: ${POWERED_BY}
+-- Depots indexed: ${record.depots}</pre>
+      <div class="panel">
+        <h3 style="margin-top:0;">ManifestHub Lookup</h3>
+        <input type="text" id="depot-input" placeholder="Depot ID (e.g. 2358721)"/>
+        <input type="text" id="manifest-input" placeholder="Manifest ID"/>
+        <button type="button" id="manifest-btn">Fetch Manifest</button>
+        <pre id="manifest-out" style="margin-top:12px;">Enter a depotid and manifestid to query /api/manifest.</pre>
+      </div>
       <script>
         (function () {
           var key = "dexlua_favorites";
-          var item = { appId: "${record.appId}", name: ${JSON.stringify(record.name)} };
+          var item = { appId: "${record.appId}", name: ${JSON.stringify(record.name)}, depots: ${record.depots} };
           var btn = document.getElementById("fav-btn");
           var status = document.getElementById("fav-status");
           function readFavs() {
@@ -332,6 +441,24 @@ function handleGameRoute(req, res) {
             refresh();
           });
           refresh();
+
+          var mBtn = document.getElementById("manifest-btn");
+          var mOut = document.getElementById("manifest-out");
+          if (mBtn && mOut) {
+            mBtn.addEventListener("click", function () {
+              var d = encodeURIComponent((document.getElementById("depot-input").value || "").trim());
+              var m = encodeURIComponent((document.getElementById("manifest-input").value || "").trim());
+              if (!d || !m) {
+                mOut.textContent = "Please enter both Depot ID and Manifest ID.";
+                return;
+              }
+              mOut.textContent = "Fetching manifest...";
+              fetch("/api/manifest?depotid=" + d + "&manifestid=" + m)
+                .then(function (r) { return r.text(); })
+                .then(function (txt) { mOut.textContent = txt.slice(0, 2000) || "(empty response)"; })
+                .catch(function (err) { mOut.textContent = "Request failed: " + err; });
+            });
+          }
         })();
       </script>
     `
@@ -345,10 +472,10 @@ app.get("/changelog", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Changelog",
     tag: "CHANGELOG",
-    subtitle: "Recent updates across DexLua routes and endpoints.",
+    subtitle: `VERSION: ${VERSION} • POWERED_BY: ${POWERED_BY}`,
     bodyHtml: `
-      <div class="panel"><strong>v2.0.5</strong> &mdash; Added /_vercel/insights and /games/:appId routes, and removed hardcoded game entries.</div>
-      <div class="panel"><strong>v2.0.4</strong> &mdash; Added /api/suggest and dedicated informational routes.</div>
+      <div class="panel"><strong>v2.0.4</strong> &mdash; POWERED_BY: MANIFESTHUB; added /api/manifest endpoint and /games/:appId lookup.</div>
+      <div class="panel"><strong>v2.0.3</strong> &mdash; Updated AppID lookup endpoint (/api/game) and dynamic game pages.</div>
     `
   }));
 });
@@ -357,10 +484,10 @@ app.get("/guide", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Guide",
     tag: "GUIDE",
-    subtitle: "How to look up an AppID, preview Lua output, and save favorites.",
+    subtitle: "How to search titles or AppIDs, preview Lua output, and save favorites.",
     bodyHtml: `
-      <div class="panel"><strong>1. Enter an AppID:</strong> Type or paste a numeric Steam AppID in the search box on the home page.</div>
-      <div class="panel"><strong>2. Open the Game Route:</strong> Visit <code>/games/&lt;app_id&gt;</code> to view header artwork and generated Lua lines.</div>
+      <div class="panel"><strong>1. Search or Paste AppID:</strong> Use the search box on the home page by game name or numeric Steam AppID.</div>
+      <div class="panel"><strong>2. Open the Game Route:</strong> Visit <code>/games/&lt;app_id&gt;</code> to view depot count, header artwork, and generated Lua lines.</div>
       <div class="panel"><strong>3. Track Favorites:</strong> Bookmark titles locally in your browser and review them anytime under <a href="/favorites" style="color:#00e5ff;">/favorites</a>.</div>
     `
   }));
@@ -374,7 +501,7 @@ app.get("/faq", (req, res) => {
     bodyHtml: `
       <div class="panel"><strong>How do I open a specific game?</strong><br/>Go directly to <code>/games/&lt;app_id&gt;</code> or search from the home page.</div>
       <div class="panel"><strong>Where are favorites stored?</strong><br/>Favorites are saved in your browser's local storage on <a href="/favorites" style="color:#00e5ff;">/favorites</a>.</div>
-      <div class="panel"><strong>How do I check API output?</strong><br/>Visit <a href="/api/suggest?q=1245620" style="color:#00e5ff;">/api/suggest?q=1245620</a> or <a href="/api/game?q=1245620" style="color:#00e5ff;">/api/game?q=1245620</a>.</div>
+      <div class="panel"><strong>How do I check API output?</strong><br/>Visit <a href="/api/suggest?q=elden" style="color:#00e5ff;">/api/suggest?q=elden</a> or <a href="/api/game?q=elden" style="color:#00e5ff;">/api/game?q=elden</a>.</div>
     `
   }));
 });
@@ -411,7 +538,7 @@ app.get("/about", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "About DexLua",
     tag: "ABOUT",
-    subtitle: "Web interface and lookup service for Steam AppIDs and Lua previews.",
+    subtitle: `VERSION: ${VERSION} • POWERED_BY: ${POWERED_BY}`,
     bodyHtml: `<div class="panel">DexLua serves the main web front-end, game detail pages, JSON lookup API, and informational routes on a single Node.js Express server.</div>`
   }));
 });
@@ -438,11 +565,11 @@ app.get("/takedown", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Takedown Requests",
     tag: "TAKEDOWN",
-    subtitle: "How to submit a notice regarding entries or page content.",
+    subtitle: "How to submit a notice regarding indexed entries or page content.",
     bodyHtml: `<div class="panel">Provide the exact URL or AppID along with ownership details so the affected entry can be reviewed and addressed promptly.</div>`
   }));
 });
 
 app.listen(PORT, () => {
-  console.log(`DexLua server running on port ${PORT}`);
+  console.log(`DexLua server (${VERSION} / ${POWERED_BY}) running on port ${PORT}`);
 });
