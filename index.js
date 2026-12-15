@@ -6,38 +6,28 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const ASSETS_DIR = path.join(__dirname, "assets");
 
-const GAMES = [
-  { appId: "2358720", name: "Black Myth: Wukong", depots: 6, denuvo: true },
-  { appId: "1245620", name: "Elden Ring", depots: 8, denuvo: false },
-  { appId: "1091500", name: "Cyberpunk 2077", depots: 12, denuvo: false },
-  { appId: "1817190", name: "Marvel Rivals", depots: 4, denuvo: false },
-  { appId: "553850", name: "Helldivers 2", depots: 7, denuvo: false },
-  { appId: "2567870", name: "Phantom Blade Zero", depots: 3, denuvo: false },
-  { appId: "1172470", name: "Apex Legends", depots: 5, denuvo: false }
-];
+function buildGameRecord(rawAppId) {
+  const appId = String(rawAppId || "").replace(/\D/g, "");
+  if (!appId) return null;
+  return {
+    appId,
+    name: `Steam App ${appId}`,
+    url: `/games/${appId}`,
+    headerUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
+  };
+}
 
 function findGameMatches(rawQuery) {
-  const q = String(rawQuery || "").trim().toLowerCase();
+  const q = String(rawQuery || "").trim();
   const digits = q.replace(/\D/g, "");
-  let matches = q
-    ? GAMES.filter((g) => g.appId.includes(q) || g.name.toLowerCase().includes(q))
-    : GAMES.slice();
+  const matches = [];
 
-  if (digits && !matches.some((g) => g.appId === digits)) {
-    matches = [
-      { appId: digits, name: `Steam App ${digits}`, depots: 2, denuvo: false },
-      ...matches
-    ];
+  if (digits) {
+    const item = buildGameRecord(digits);
+    if (item) matches.push(item);
   }
 
-  return {
-    q,
-    matches: matches.map((g) => ({
-      ...g,
-      url: `/game/${g.appId}`,
-      headerUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${g.appId}/header.jpg`
-    }))
-  };
+  return { q, matches };
 }
 
 function resolveMainHtml() {
@@ -99,23 +89,20 @@ function buildSearchFallbackScript() {
         html += items.slice(0, 6).map(function (g) {
           return '<a href="' + g.url + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#f1f5f9;text-decoration:none;font-size:14px;border-bottom:1px solid rgba(255,255,255,0.05);">' +
             '<span><strong>' + g.name + '</strong> <span style="color:#94a3b8;font-family:monospace;font-size:12px;">#' + g.appId + '</span></span>' +
-            '<span style="color:#00e5ff;font-size:12px;font-family:monospace;">' + g.depots + ' depots -></span>' +
+            '<span style="color:#00e5ff;font-size:12px;font-family:monospace;">Open -></span>' +
           '</a>';
         }).join("");
       }
 
-      if (digits) {
-        var alreadyListed = items && items.some(function (g) { return g.appId === digits; });
-        if (!alreadyListed) {
-          html += '<a href="/game/' + digits + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#67f3ff;text-decoration:none;font-size:14px;">' +
-            '<span>Open AppID <strong>' + digits + '</strong></span>' +
-            '<span style="font-size:12px;font-family:monospace;">Go -></span>' +
-          '</a>';
-        }
+      if (!html && digits) {
+        html = '<a href="/games/' + digits + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#67f3ff;text-decoration:none;font-size:14px;">' +
+          '<span>Open AppID <strong>' + digits + '</strong></span>' +
+          '<span style="font-size:12px;font-family:monospace;">Go -></span>' +
+        '</a>';
       }
 
       if (!html) {
-        html = '<div style="padding:10px 12px;color:#94a3b8;font-size:13px;">No matching game in preset list. Paste a numeric AppID and hit Enter to open /game/&lt;id&gt;.</div>';
+        html = '<div style="padding:10px 12px;color:#94a3b8;font-size:13px;">Enter a numeric Steam AppID to open /games/&lt;app_id&gt;.</div>';
       }
 
       resultsBox.innerHTML = html;
@@ -139,7 +126,7 @@ function buildSearchFallbackScript() {
               return;
             }
             if (digits) {
-              window.location.href = "/game/" + digits;
+              window.location.href = "/games/" + digits;
               return;
             }
           }
@@ -147,7 +134,7 @@ function buildSearchFallbackScript() {
         })
         .catch(function () {
           if (goFirst && digits) {
-            window.location.href = "/game/" + digits;
+            window.location.href = "/games/" + digits;
           } else {
             renderMatches([], q);
           }
@@ -232,6 +219,22 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
 </html>`;
 }
 
+// Vercel Insights compatibility endpoints
+app.get("/_vercel/insights/script.js", (req, res) => {
+  res.type("application/javascript; charset=utf-8").send("/* vercel insights stub */");
+});
+
+app.all("/_vercel/insights", (req, res) => {
+  res.status(204).end();
+});
+
+app.use("/_vercel/insights", (req, res) => {
+  if (req.path.endsWith(".js")) {
+    return res.type("application/javascript; charset=utf-8").send("/* vercel insights stub */");
+  }
+  return res.status(204).end();
+});
+
 // Serve Next.js static chunks, CSS, and fonts from ./assets with proper MIME types
 app.use("/_next/static", (req, res) => {
   const filePath = resolveAssetFile(req.path);
@@ -283,34 +286,29 @@ app.get("/api/game", (req, res) => {
   });
 });
 
-app.get("/game/:appId", (req, res) => {
-  const appId = String(req.params.appId || "").replace(/\D/g, "");
-  if (!appId) {
+function handleGameRoute(req, res) {
+  const record = buildGameRecord(req.params.appId);
+  if (!record) {
     return res.status(400).send("Invalid AppID");
   }
 
-  const found = GAMES.find((g) => g.appId === appId);
-  const title = found ? found.name : `Steam App ${appId}`;
-  const depots = found ? found.depots : 2;
-
   res.type("html").send(renderSubPage({
-    title: `${title} (${appId})`,
-    tag: `APPID // ${appId}`,
-    subtitle: `Indexed Depots: ${depots}`,
+    title: `${record.name} (${record.appId})`,
+    tag: `APPID // ${record.appId}`,
+    subtitle: `Route: /games/${record.appId}`,
     bodyHtml: `
-      <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg" alt="${title}" style="border-radius:10px;margin:12px 0;max-width:460px;"/>
+      <img src="${record.headerUrl}" alt="${record.name}" style="border-radius:10px;margin:12px 0;max-width:460px;"/>
       <div style="margin:12px 0;">
         <button type="button" id="fav-btn">Save to Favorites</button>
         <span id="fav-status" style="margin-left:10px;font-size:13px;color:#67f3ff;"></span>
       </div>
       <h3>Lua Script Preview</h3>
-      <pre>addappid(${appId})
--- Generated for AppID ${appId} via DexLua
--- Depots indexed: ${depots}</pre>
+      <pre>addappid(${record.appId})
+-- Generated for AppID ${record.appId} via DexLua</pre>
       <script>
         (function () {
           var key = "dexlua_favorites";
-          var item = { appId: "${appId}", name: ${JSON.stringify(title)}, depots: ${depots} };
+          var item = { appId: "${record.appId}", name: ${JSON.stringify(record.name)} };
           var btn = document.getElementById("fav-btn");
           var status = document.getElementById("fav-status");
           function readFavs() {
@@ -338,16 +336,19 @@ app.get("/game/:appId", (req, res) => {
       </script>
     `
   }));
-});
+}
+
+app.get("/games/:appId", handleGameRoute);
+app.get("/game/:appId", handleGameRoute);
 
 app.get("/changelog", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Changelog",
     tag: "CHANGELOG",
-    subtitle: "Recent updates across DexLua routes and manifest entries.",
+    subtitle: "Recent updates across DexLua routes and endpoints.",
     bodyHtml: `
-      <div class="panel"><strong>v2.0.4</strong> &mdash; Added dedicated routes for /guide, /faq, /changelog, /favorites, /about, /terms, /privacy, and /takedown.</div>
-      <div class="panel"><strong>v2.0.3</strong> &mdash; Updated AppID lookup endpoint (/api/game) and dynamic /game/:appId pages.</div>
+      <div class="panel"><strong>v2.0.5</strong> &mdash; Added /_vercel/insights and /games/:appId routes, and removed hardcoded game entries.</div>
+      <div class="panel"><strong>v2.0.4</strong> &mdash; Added /api/suggest and dedicated informational routes.</div>
     `
   }));
 });
@@ -356,10 +357,10 @@ app.get("/guide", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Guide",
     tag: "GUIDE",
-    subtitle: "How to search titles or AppIDs, preview Lua output, and save favorites.",
+    subtitle: "How to look up an AppID, preview Lua output, and save favorites.",
     bodyHtml: `
-      <div class="panel"><strong>1. Search or Paste AppID:</strong> Use the search box on the home page by game name or numeric Steam AppID.</div>
-      <div class="panel"><strong>2. Open the Game Route:</strong> Visit <code>/game/&lt;APP_ID&gt;</code> to view depot count, header artwork, and generated Lua lines.</div>
+      <div class="panel"><strong>1. Enter an AppID:</strong> Type or paste a numeric Steam AppID in the search box on the home page.</div>
+      <div class="panel"><strong>2. Open the Game Route:</strong> Visit <code>/games/&lt;app_id&gt;</code> to view header artwork and generated Lua lines.</div>
       <div class="panel"><strong>3. Track Favorites:</strong> Bookmark titles locally in your browser and review them anytime under <a href="/favorites" style="color:#00e5ff;">/favorites</a>.</div>
     `
   }));
@@ -371,9 +372,9 @@ app.get("/faq", (req, res) => {
     tag: "FAQ",
     subtitle: "Quick answers about DexLua routes, lookups, and saved items.",
     bodyHtml: `
-      <div class="panel"><strong>How do I open a specific game?</strong><br/>Go directly to <code>/game/&lt;APP_ID&gt;</code> or search from the home page.</div>
+      <div class="panel"><strong>How do I open a specific game?</strong><br/>Go directly to <code>/games/&lt;app_id&gt;</code> or search from the home page.</div>
       <div class="panel"><strong>Where are favorites stored?</strong><br/>Favorites are saved in your browser's local storage on <a href="/favorites" style="color:#00e5ff;">/favorites</a>.</div>
-      <div class="panel"><strong>How do I check API output?</strong><br/>Visit <a href="/api/game" style="color:#00e5ff;">/api/game</a> or pass a query like <code>/api/game?q=elden</code>.</div>
+      <div class="panel"><strong>How do I check API output?</strong><br/>Visit <a href="/api/suggest?q=1245620" style="color:#00e5ff;">/api/suggest?q=1245620</a> or <a href="/api/game?q=1245620" style="color:#00e5ff;">/api/game?q=1245620</a>.</div>
     `
   }));
 });
@@ -391,13 +392,13 @@ app.get("/favorites", (req, res) => {
           var list = [];
           try { list = JSON.parse(localStorage.getItem("dexlua_favorites") || "[]"); } catch (e) { list = []; }
           if (!list.length) {
-            box.innerHTML = 'No favorites saved yet. Open any <a href="/game/1245620" style="color:#00e5ff;">game page</a> and click <strong>Save to Favorites</strong>.';
+            box.innerHTML = 'No favorites saved yet. Open any <a href="/games/1245620" style="color:#00e5ff;">game page</a> and click <strong>Save to Favorites</strong>.';
             return;
           }
           box.innerHTML = list.map(function (g) {
             return '<div style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;">' +
               '<div><strong>' + g.name + '</strong> <span style="color:#94a3b8;font-family:monospace;">(AppID ' + g.appId + ')</span></div>' +
-              '<a href="/game/' + g.appId + '" style="color:#00e5ff;">Open -></a>' +
+              '<a href="/games/' + g.appId + '" style="color:#00e5ff;">Open -></a>' +
               '</div>';
           }).join("");
         })();
@@ -410,7 +411,7 @@ app.get("/about", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "About DexLua",
     tag: "ABOUT",
-    subtitle: "Web interface and lookup service for indexed Steam AppIDs and Lua previews.",
+    subtitle: "Web interface and lookup service for Steam AppIDs and Lua previews.",
     bodyHtml: `<div class="panel">DexLua serves the main web front-end, game detail pages, JSON lookup API, and informational routes on a single Node.js Express server.</div>`
   }));
 });
@@ -437,7 +438,7 @@ app.get("/takedown", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Takedown Requests",
     tag: "TAKEDOWN",
-    subtitle: "How to submit a notice regarding indexed entries or page content.",
+    subtitle: "How to submit a notice regarding entries or page content.",
     bodyHtml: `<div class="panel">Provide the exact URL or AppID along with ownership details so the affected entry can be reviewed and addressed promptly.</div>`
   }));
 });
