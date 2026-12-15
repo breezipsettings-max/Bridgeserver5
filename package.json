@@ -1,0 +1,24 @@
+{
+  "name": "local-script-builder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Node.js server and script builder for the manifest generator",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "check": "node -e \"const fs=require('fs'); console.log('index.html bytes:', Buffer.byteLength(fs.readFileSync('index.html','utf8')))\""
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "keywords": [
+    "node",
+    "express",
+    "html",
+    "lua",
+    "script-builder"
+  ],
+  "license": "MIT"
+}
