@@ -4,6 +4,7 @@ const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const ASSETS_DIR = path.join(__dirname, "assets");
 
 const GAMES = [
   { appId: "2358720", name: "Black Myth: Wukong", depots: 6, denuvo: true },
@@ -20,10 +21,29 @@ function resolveMainHtml() {
   const candidates = [
     path.join(__dirname, "public", "index.html"),
     path.join(__dirname, "Help — first.txt"),
+    path.join(__dirname, "Help_4.txt"),
     path.join(__dirname, "public", "Help — first.txt")
   ];
   for (const filePath of candidates) {
     if (fs.existsSync(filePath)) return filePath;
+  }
+  return null;
+}
+
+function resolveAssetFile(reqPath) {
+  const safeName = path.basename(String(reqPath || ""));
+  if (!safeName) return null;
+
+  const candidates = [
+    path.join(ASSETS_DIR, safeName),
+    path.join(ASSETS_DIR, "chunks", safeName),
+    path.join(ASSETS_DIR, "media", safeName)
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
   }
   return null;
 }
@@ -75,6 +95,25 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
 </body>
 </html>`;
 }
+
+// Serve Next.js static chunks, CSS, and fonts from ./assets with proper MIME types
+app.use("/_next/static", (req, res) => {
+  const filePath = resolveAssetFile(req.path);
+  if (!filePath) {
+    return res.status(404).type("text/plain").send("Asset not found in assets");
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".js") {
+    res.type("application/javascript; charset=utf-8");
+  } else if (ext === ".css") {
+    res.type("text/css; charset=utf-8");
+  } else if (ext === ".woff2") {
+    res.type("font/woff2");
+  }
+
+  return res.sendFile(filePath);
+});
 
 app.use(express.static(path.join(__dirname, "public")));
 
