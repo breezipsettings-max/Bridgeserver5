@@ -13,9 +13,32 @@ const GAMES = [
   { appId: "1817190", name: "Marvel Rivals", depots: 4, denuvo: false },
   { appId: "553850", name: "Helldivers 2", depots: 7, denuvo: false },
   { appId: "2567870", name: "Phantom Blade Zero", depots: 3, denuvo: false },
-  { appId: "1172470", name: "Apex Legends", depots: 5, denuvo: false },
-  { appId: "962400", name: "Custom Indexed Depot #962400", depots: 4, denuvo: false }
+  { appId: "1172470", name: "Apex Legends", depots: 5, denuvo: false }
 ];
+
+function findGameMatches(rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const digits = q.replace(/\D/g, "");
+  let matches = q
+    ? GAMES.filter((g) => g.appId.includes(q) || g.name.toLowerCase().includes(q))
+    : GAMES.slice();
+
+  if (digits && !matches.some((g) => g.appId === digits)) {
+    matches = [
+      { appId: digits, name: `Steam App ${digits}`, depots: 2, denuvo: false },
+      ...matches
+    ];
+  }
+
+  return {
+    q,
+    matches: matches.map((g) => ({
+      ...g,
+      url: `/game/${g.appId}`,
+      headerUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${g.appId}/header.jpg`
+    }))
+  };
+}
 
 function resolveMainHtml() {
   const candidates = [
@@ -106,10 +129,10 @@ function buildSearchFallbackScript() {
         resultsBox.style.display = "none";
         return;
       }
-      fetch("/api/game?q=" + encodeURIComponent(q))
+      fetch("/api/suggest?q=" + encodeURIComponent(q))
         .then(function (r) { return r.json(); })
         .then(function (data) {
-          var list = (data && data.games) || [];
+          var list = (data && (data.suggestions || data.games)) || [];
           if (goFirst) {
             if (list.length) {
               window.location.href = list[0].url;
@@ -242,28 +265,21 @@ app.get("/", (req, res) => {
   res.type("html").send(injected);
 });
 
-app.get("/api/game", (req, res) => {
-  const q = String(req.query.q || "").trim().toLowerCase();
-  const digits = q.replace(/\D/g, "");
-  let matches = q
-    ? GAMES.filter((g) => g.appId.includes(q) || g.name.toLowerCase().includes(q))
-    : GAMES.slice();
-
-  if (digits && !matches.some((g) => g.appId === digits)) {
-    matches = [
-      { appId: digits, name: `Steam App ${digits}`, depots: 2, denuvo: false },
-      ...matches
-    ];
-  }
-
+app.get("/api/suggest", (req, res) => {
+  const { q, matches } = findGameMatches(req.query.q);
   res.json({
     query: q,
     count: matches.length,
-    games: matches.map((g) => ({
-      ...g,
-      url: `/game/${g.appId}`,
-      headerUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${g.appId}/header.jpg`
-    }))
+    suggestions: matches
+  });
+});
+
+app.get("/api/game", (req, res) => {
+  const { q, matches } = findGameMatches(req.query.q);
+  res.json({
+    query: q,
+    count: matches.length,
+    games: matches
   });
 });
 
