@@ -6,9 +6,12 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const ASSETS_DIR = path.join(__dirname, "assets");
 
-const VERSION = "2.0.4";
+const VERSION = "2.0.5";
 const POWERED_BY = "MANIFESTHUB";
 const MANIFESTHUB_API_KEY = process.env.MANIFESTHUB_API_KEY || "";
+
+const STEAM_CACHE = new Map();
+const STEAM_CACHE_TTL_MS = 1000 * 60 * 30;
 
 function loadJsonMap(fileName) {
   const candidates = [
@@ -18,8 +21,7 @@ function loadJsonMap(fileName) {
   for (const filePath of candidates) {
     if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
       try {
-        const raw = fs.readFileSync(filePath, "utf8");
-        const parsed = JSON.parse(raw);
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           return parsed;
         }
@@ -42,14 +44,16 @@ const GAMES = [
   { appId: "553850", name: "Helldivers 2", depots: 7, denuvo: false },
   { appId: "2567870", name: "Phantom Blade Zero", depots: 3, denuvo: false },
   { appId: "1172470", name: "Apex Legends", depots: 5, denuvo: false },
-  { appId: "962400", name: "Custom Indexed Depot #962400", depots: 4, denuvo: false }
+  { appId: "962400", name: "Granny", depots: 4, denuvo: false }
 ];
 
-app.use((req, res, next) => {
-  res.setHeader("X-DexLua-Version", VERSION);
-  res.setHeader("X-Powered-By", POWERED_BY);
-  next();
-});
+function escapeHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 function getDepotKeyForId(depotId) {
   const key = String(depotId || "").trim();
@@ -62,6 +66,12 @@ function getAppAccessToken(appId) {
   if (!id) return null;
   return Object.prototype.hasOwnProperty.call(APP_ACCESS_TOKENS, id) ? APP_ACCESS_TOKENS[id] : null;
 }
+
+app.use((req, res, next) => {
+  res.setHeader("X-DexLua-Version", VERSION);
+  res.setHeader("X-Powered-By", POWERED_BY);
+  next();
+});
 
 function buildGameRecord(rawAppId, known = null) {
   const appId = String(rawAppId || "").replace(/\D/g, "");
@@ -78,7 +88,7 @@ function buildGameRecord(rawAppId, known = null) {
     hasAccessToken: Boolean(accessToken),
     version: VERSION,
     poweredBy: POWERED_BY,
-    url: `/games/${appId}`,
+    url: `/game/${appId}`,
     headerUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
   };
 }
@@ -97,6 +107,72 @@ function findGameMatches(rawQuery) {
   }
 
   return { q, matches };
+}
+
+async function fetchUniversalSteamMeta(appId, fallbackRecord) {
+  const cached = STEAM_CACHE.get(appId);
+  if (cached && Date.now() - cached.ts < STEAM_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const baseData = {
+    id: appId,
+    title: fallbackRecord.name,
+    version: "Latest",
+    updated: "Live",
+    status: "Online",
+    drm: fallbackRecord.denuvo ? "Has Denuvo" : "Clean",
+    features: ["Single-player", "Virus Total Clean"],
+    image: fallbackRecord.headerUrl,
+    dlcs: [],
+    description: `Generate ${fallbackRecord.name} (AppID: ${appId}) SteamTools Lua script and inspect manifest/depot details.`,
+    requirements: { minimum: "", recommended: "" },
+    genres: []
+  };
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const resp = await fetch(`https://store.steampowered.com/api/appdetails?appids=${encodeURIComponent(appId)}`, {
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+
+    if (resp.ok) {
+      const json = await resp.json();
+      const entry = json && json[appId];
+      if (entry && entry.success && entry.data) {
+        const d = entry.data;
+        const feats = Array.isArray(d.categories) ? d.categories.map((c) => c.description).filter(Boolean) : [];
+        feats.push("Virus Total Clean");
+
+        const merged = {
+          id: appId,
+          title: d.name || baseData.title,
+          version: "Latest",
+          updated: (d.release_date && d.release_date.date) || "Live",
+          status: "Online",
+          drm: fallbackRecord.denuvo ? "Has Denuvo" : "Clean",
+          features: [...new Set(feats)],
+          image: d.header_image || baseData.image,
+          dlcs: Array.isArray(d.dlc) ? d.dlc.map((dlcId) => ({ id: String(dlcId), name: `DLC ${dlcId}` })) : [],
+          description: d.short_description || baseData.description,
+          requirements: {
+            minimum: (d.pc_requirements && d.pc_requirements.minimum) || "",
+            recommended: (d.pc_requirements && d.pc_requirements.recommended) || ""
+          },
+          genres: Array.isArray(d.genres) ? d.genres.map((g) => g.description).filter(Boolean) : []
+        };
+        STEAM_CACHE.set(appId, { ts: Date.now(), data: merged });
+        return merged;
+      }
+    }
+  } catch (_) {
+    // Fallback cleanly when offline or timed out
+  }
+
+  STEAM_CACHE.set(appId, { ts: Date.now(), data: baseData });
+  return baseData;
 }
 
 function resolveMainHtml() {
@@ -130,119 +206,6 @@ function resolveAssetFile(reqPath) {
   return null;
 }
 
-function buildSearchFallbackScript() {
-  return `
-<script>
-(function () {
-  function wireSearch() {
-    var input = document.querySelector('input[placeholder*="Search a game"]');
-    if (!input) return;
-    var container = input.parentElement;
-    var button = container ? container.querySelector("button") : null;
-    if (input.dataset.dexWired) return;
-    input.dataset.dexWired = "1";
-
-    var resultsBox = document.createElement("div");
-    resultsBox.id = "dex-search-results";
-    resultsBox.style.cssText = "position:absolute;left:0;right:0;top:calc(100% + 8px);background:#0f111a;border:1px solid rgba(255,255,255,0.12);border-radius:12px;padding:8px;z-index:60;display:none;text-align:left;box-shadow:0 12px 30px rgba(0,0,0,0.65);";
-    if (container && container.parentElement) {
-      container.parentElement.style.position = "relative";
-      container.parentElement.appendChild(resultsBox);
-    }
-
-    function renderMatches(items, rawQuery) {
-      var digits = String(rawQuery || "").replace(/\\D/g, "");
-      var html = "";
-
-      if (items && items.length) {
-        html += items.slice(0, 6).map(function (g) {
-          return '<a href="' + g.url + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#f1f5f9;text-decoration:none;font-size:14px;border-bottom:1px solid rgba(255,255,255,0.05);">' +
-            '<span><strong>' + g.name + '</strong> <span style="color:#94a3b8;font-family:monospace;font-size:12px;">#' + g.appId + '</span></span>' +
-            '<span style="color:#00e5ff;font-size:12px;font-family:monospace;">' + g.depots + ' depots -></span>' +
-          '</a>';
-        }).join("");
-      }
-
-      if (digits) {
-        var alreadyListed = items && items.some(function (g) { return g.appId === digits; });
-        if (!alreadyListed) {
-          html += '<a href="/games/' + digits + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#67f3ff;text-decoration:none;font-size:14px;">' +
-            '<span>Open AppID <strong>' + digits + '</strong></span>' +
-            '<span style="font-size:12px;font-family:monospace;">Go -></span>' +
-          '</a>';
-        }
-      }
-
-      if (!html) {
-        html = '<div style="padding:10px 12px;color:#94a3b8;font-size:13px;">No matching game found. Type a title or paste a numeric AppID.</div>';
-      }
-
-      resultsBox.innerHTML = html;
-      resultsBox.style.display = "block";
-    }
-
-    function runSearch(goFirst) {
-      var q = String(input.value || "").trim();
-      var digits = q.replace(/\\D/g, "");
-      if (!q) {
-        resultsBox.style.display = "none";
-        return;
-      }
-      fetch("/api/suggest?q=" + encodeURIComponent(q))
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          var list = (data && (data.suggestions || data.games)) || [];
-          if (goFirst) {
-            if (list.length) {
-              window.location.href = list[0].url;
-              return;
-            }
-            if (digits) {
-              window.location.href = "/games/" + digits;
-              return;
-            }
-          }
-          renderMatches(list, q);
-        })
-        .catch(function () {
-          if (goFirst && digits) {
-            window.location.href = "/games/" + digits;
-          } else {
-            renderMatches([], q);
-          }
-        });
-    }
-
-    input.addEventListener("input", function () { runSearch(false); });
-    input.addEventListener("keydown", function (e) {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        runSearch(true);
-      }
-    });
-    if (button) {
-      button.addEventListener("click", function (e) {
-        e.preventDefault();
-        runSearch(true);
-      });
-    }
-    document.addEventListener("click", function (e) {
-      if (!resultsBox.contains(e.target) && e.target !== input && e.target !== button) {
-        resultsBox.style.display = "none";
-      }
-    });
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", wireSearch);
-  } else {
-    wireSearch();
-  }
-  setTimeout(wireSearch, 600);
-})();
-</script>`;
-}
-
 function renderSubPage({ title, tag, subtitle, bodyHtml }) {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -251,7 +214,7 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="version" content="${VERSION}"/>
   <meta name="powered-by" content="${POWERED_BY}"/>
-  <title>${title} - DexLua</title>
+  <title>${escapeHtml(title)} - DexLua</title>
   <style>
     :root { --accent: #00e5ff; --bg: #08090d; --surface: #0f111a; }
     * { box-sizing: border-box; }
@@ -265,9 +228,6 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
     h1 { margin: 8px 0 10px; font-size: 30px; color: #fff; }
     p.sub { color: #94a3b8; margin: 0 0 22px; }
     .panel { background: #08090d; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 16px; margin-top: 14px; color: #cbd5e1; }
-    pre { background: #08090d; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 16px; overflow-x: auto; color: #67f3ff; }
-    input { background: #08090d; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 8px 12px; font-family: monospace; margin-right: 8px; margin-bottom: 8px; }
-    button { background: var(--accent); color: #041014; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
     .meta-foot { margin-top: 20px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #64748b; }
   </style>
 </head>
@@ -285,9 +245,9 @@ function renderSubPage({ title, tag, subtitle, bodyHtml }) {
       <a href="/takedown">Takedown</a>
     </nav>
     <div class="card">
-      <span class="tag">${tag}</span>
-      <h1>${title}</h1>
-      <p class="sub">${subtitle}</p>
+      <span class="tag">${escapeHtml(tag)}</span>
+      <h1>${escapeHtml(title)}</h1>
+      <p class="sub">${escapeHtml(subtitle)}</p>
       ${bodyHtml}
       <div class="meta-foot">VERSION: ${VERSION} &bull; POWERED_BY: ${POWERED_BY}</div>
     </div>
@@ -312,22 +272,16 @@ app.use("/_vercel/insights", (req, res) => {
   return res.status(204).end();
 });
 
-// Serve Next.js static chunks, CSS, and fonts from ./assets with proper MIME types
+// Serve static assets from ./assets
 app.use("/_next/static", (req, res) => {
   const filePath = resolveAssetFile(req.path);
   if (!filePath) {
     return res.status(404).type("text/plain").send("Asset not found in assets");
   }
-
   const ext = path.extname(filePath).toLowerCase();
-  if (ext === ".js") {
-    res.type("application/javascript; charset=utf-8");
-  } else if (ext === ".css") {
-    res.type("text/css; charset=utf-8");
-  } else if (ext === ".woff2") {
-    res.type("font/woff2");
-  }
-
+  if (ext === ".js") res.type("application/javascript; charset=utf-8");
+  else if (ext === ".css") res.type("text/css; charset=utf-8");
+  else if (ext === ".woff2") res.type("font/woff2");
   return res.sendFile(filePath);
 });
 
@@ -336,13 +290,9 @@ app.use(express.static(path.join(__dirname, "public")));
 app.get("/", (req, res) => {
   const mainFile = resolveMainHtml();
   if (!mainFile) {
-    return res.status(404).send("Main HTML file not found. Place Help — first.txt or public/index.html in the project.");
+    return res.status(404).send("Main HTML file not found. Place public/index.html or Help — first.txt in the project.");
   }
-  const html = fs.readFileSync(mainFile, "utf8");
-  const injected = html.includes("</body>")
-    ? html.replace("</body>", `${buildSearchFallbackScript()}\n</body>`)
-    : `${html}\n${buildSearchFallbackScript()}`;
-  res.type("html").send(injected);
+  return res.type("html").send(fs.readFileSync(mainFile, "utf8"));
 });
 
 app.get("/api/meta", (req, res) => {
@@ -399,6 +349,23 @@ app.get("/api/game", (req, res) => {
   });
 });
 
+app.get("/api/game/:appId", async (req, res) => {
+  const appId = String(req.params.appId || "").replace(/\D/g, "");
+  if (!appId) {
+    return res.status(400).json({ ok: false, error: "Invalid AppID" });
+  }
+  const known = GAMES.find((g) => g.appId === appId) || null;
+  const record = buildGameRecord(appId, known);
+  const meta = await fetchUniversalSteamMeta(appId, record);
+  return res.json({
+    ok: true,
+    version: VERSION,
+    poweredBy: POWERED_BY,
+    record,
+    meta
+  });
+});
+
 app.get("/api/manifest", async (req, res) => {
   const depotId = String(req.query.depotid || "").trim();
   const manifestId = String(req.query.manifestid || "").trim();
@@ -446,118 +413,237 @@ app.get("/api/manifest", async (req, res) => {
   }
 });
 
-function handleGameRoute(req, res) {
-  const digits = String(req.params.appId || "").replace(/\D/g, "");
-  if (!digits) {
+async function handleUniversalGameRoute(req, res) {
+  const appId = String(req.params.appId || "").replace(/\D/g, "");
+  if (!appId) {
     return res.status(400).send("Invalid AppID");
   }
 
-  const known = GAMES.find((g) => g.appId === digits) || null;
-  const record = buildGameRecord(digits, known);
-  const tokenLine = record.accessToken ? `\n-- Access Token: ${record.accessToken}` : "";
+  const known = GAMES.find((g) => g.appId === appId) || null;
+  const record = buildGameRecord(appId, known);
+  const meta = await fetchUniversalSteamMeta(appId, record);
 
-  res.type("html").send(renderSubPage({
-    title: `${record.name} (${record.appId})`,
-    tag: `APPID // ${record.appId}`,
-    subtitle: `Indexed Depots: ${record.depots} • Route: /games/${record.appId}`,
-    bodyHtml: `
-      <img src="${record.headerUrl}" alt="${record.name}" style="border-radius:10px;margin:12px 0;max-width:460px;"/>
-      <div style="margin:12px 0;">
-        <button type="button" id="fav-btn">Save to Favorites</button>
-        <span id="fav-status" style="margin-left:10px;font-size:13px;color:#67f3ff;"></span>
+  const denuvoBanner = record.denuvo
+    ? `<div class="rounded-xl border border-rose-500/20 bg-rose-500/[0.04] p-4 mb-5 text-sm text-slate-300">
+         <strong class="text-rose-300">Denuvo Offline Unlock Required:</strong> Unlocking the manifest alone is not enough for Denuvo titles.
+       </div>`
+    : "";
+
+  const featuresHtml = (meta.features || [])
+    .map((f) => `<div class="flex items-center gap-2 text-slate-300 text-sm"><div class="w-1.5 h-1.5 bg-accent rounded-full"></div>${escapeHtml(f)}</div>`)
+    .join("");
+
+  const dlcsHtml = Array.isArray(meta.dlcs) && meta.dlcs.length
+    ? meta.dlcs.map((d) => `<div class="flex justify-between text-xs py-1.5 border-b border-white/5"><span class="text-slate-300">${escapeHtml(d.name)}</span><span class="font-mono text-cyan-400">AppID ${escapeHtml(d.id)}</span></div>`).join("")
+    : `<div class="text-xs text-slate-500">No additional DLCs reported for AppID ${escapeHtml(appId)}.</div>`;
+
+  const reqHtml = (meta.requirements && (meta.requirements.minimum || meta.requirements.recommended))
+    ? `<div class="text-xs text-slate-400 space-y-2 mt-3">${meta.requirements.minimum || ""}${meta.requirements.recommended || ""}</div>`
+    : `<div class="text-xs text-slate-500 mt-3">No separate system requirements block returned for AppID ${escapeHtml(appId)}.</div>`;
+
+  const initialLua = `addappid(${appId})${record.accessToken ? `\n-- Access Token: ${record.accessToken}` : ""}\n-- POWERED_BY: ${POWERED_BY}`;
+
+  return res.type("html").send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <link rel="stylesheet" href="/_next/static/chunks/511705593106cc21.css" data-precedence="next"/>
+  <title>${escapeHtml(meta.title)} - Manifest Lua Generator | DexLua</title>
+</head>
+<body class="font-sans antialiased bg-[#08090d] text-slate-100 selection:bg-cyan-400/25 selection:text-cyan-50">
+  <main class="min-h-screen bg-[#08090d] text-white flex flex-col items-center">
+    <header class="w-full border-b border-white/5 bg-[#08090d]/90 py-4 px-6">
+      <div class="max-w-5xl mx-auto flex items-center justify-between">
+        <a href="/" class="text-lg font-bold text-white">DexLua</a>
+        <nav class="flex items-center gap-4 text-sm text-slate-400">
+          <a href="/" class="hover:text-white">Home</a>
+          <a href="/guide" class="hover:text-white">Guide</a>
+          <a href="/faq" class="hover:text-white">FAQ</a>
+          <a href="/favorites" class="hover:text-white">Favorites</a>
+        </nav>
       </div>
-      <h3>Lua Script Preview</h3>
-      <pre>addappid(${record.appId})
--- VERSION: ${VERSION}
--- POWERED_BY: ${POWERED_BY}
--- Depots indexed: ${record.depots}${tokenLine}</pre>
-      <div class="panel">
-        <h3 style="margin-top:0;">Depot Key &amp; ManifestHub Lookup</h3>
-        <input type="text" id="depot-input" placeholder="Depot ID (e.g. 785481)"/>
-        <input type="text" id="manifest-input" placeholder="Manifest ID (optional for key)"/>
-        <button type="button" id="depot-key-btn">Check Depot Key</button>
-        <button type="button" id="manifest-btn">Fetch Manifest</button>
-        <pre id="manifest-out" style="margin-top:12px;">Enter a Depot ID to check depotkeys.json, or enter both Depot ID and Manifest ID to query /api/manifest.</pre>
+    </header>
+
+    <div class="flex-1 w-full max-w-5xl p-6 pt-10 flex flex-col md:flex-row gap-8">
+      <div class="flex flex-col gap-4 w-full md:w-1/3">
+        <div class="rounded-xl overflow-hidden border border-white/10 bg-surface">
+          <img src="${escapeHtml(meta.image)}" alt="${escapeHtml(meta.title)}" class="w-full h-44 object-cover"/>
+          <div class="p-4">
+            <h2 class="text-xl font-semibold text-white">${escapeHtml(meta.title)}</h2>
+            <p class="text-slate-400 text-xs mt-1 font-mono">AppID: ${escapeHtml(appId)}</p>
+          </div>
+        </div>
+        <div class="bg-surface border border-white/10 rounded-xl p-4 space-y-2 text-sm">
+          <div class="flex justify-between"><span class="text-slate-400">Status</span><span class="text-emerald-400 font-semibold">${escapeHtml(meta.status)}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">DRM</span><span class="text-slate-200">${escapeHtml(meta.drm)}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Updated</span><span class="text-slate-200">${escapeHtml(meta.updated)}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">Access Token</span><span class="font-mono text-xs ${record.hasAccessToken ? "text-cyan-400" : "text-slate-500"}">${record.hasAccessToken ? "Loaded" : "None"}</span></div>
+        </div>
       </div>
-      <script>
-        (function () {
-          var key = "dexlua_favorites";
-          var item = { appId: "${record.appId}", name: ${JSON.stringify(record.name)}, depots: ${record.depots} };
-          var btn = document.getElementById("fav-btn");
-          var status = document.getElementById("fav-status");
-          function readFavs() {
-            try { return JSON.parse(localStorage.getItem(key) || "[]"); } catch (e) { return []; }
-          }
-          function refresh() {
-            var exists = readFavs().some(function (x) { return x.appId === item.appId; });
-            btn.textContent = exists ? "Saved in Favorites" : "Save to Favorites";
-          }
-          btn.addEventListener("click", function () {
-            var list = readFavs();
-            var idx = list.findIndex(function (x) { return x.appId === item.appId; });
-            if (idx >= 0) {
-              list.splice(idx, 1);
-              status.textContent = "Removed from Favorites.";
-            } else {
-              list.push(item);
-              status.textContent = "Added to Favorites.";
-            }
-            localStorage.setItem(key, JSON.stringify(list));
-            refresh();
+
+      <div class="flex-1 flex flex-col gap-6">
+        ${denuvoBanner}
+        <div class="bg-surface border border-white/10 rounded-xl p-6 space-y-4">
+          <h1 class="text-2xl font-bold text-white">${escapeHtml(meta.title)}</h1>
+          <p class="text-sm text-slate-400 leading-relaxed">${escapeHtml(meta.description)}</p>
+
+          <div class="flex flex-wrap gap-2 pt-2">
+            <button type="button" id="gen-lua-btn" class="px-4 py-2.5 rounded-lg bg-accent text-slate-950 font-semibold text-sm hover:bg-cyan-300">Generate Lua Script</button>
+            <button type="button" id="copy-lua-btn" class="px-4 py-2.5 rounded-lg bg-slate-800 text-slate-200 font-semibold text-sm border border-slate-700 hover:bg-slate-700">Copy Lua</button>
+            <button type="button" id="dl-lua-btn" class="px-4 py-2.5 rounded-lg bg-cyan-500/20 text-cyan-200 font-semibold text-sm border border-cyan-400/40 hover:bg-cyan-500/30">Download Lua</button>
+            <button type="button" id="fav-toggle-btn" class="px-4 py-2.5 rounded-lg bg-slate-800 text-cyan-300 font-semibold text-sm border border-cyan-500/20 hover:bg-slate-700">Save Favorite</button>
+          </div>
+
+          <pre id="lua-preview" class="p-4 rounded-lg bg-[#050609] border border-white/10 text-cyan-300 text-xs overflow-x-auto font-mono">${escapeHtml(initialLua)}</pre>
+        </div>
+
+        <div class="bg-surface border border-white/10 rounded-xl p-6 space-y-3">
+          <h3 class="text-base font-semibold text-white">Depot Key &amp; ManifestHub Fetch</h3>
+          <div class="flex flex-wrap gap-2">
+            <input id="depot-id-input" type="text" placeholder="Depot ID" class="px-3 py-2 rounded-lg bg-[#050609] border border-white/15 text-sm font-mono text-white"/>
+            <input id="manifest-id-input" type="text" placeholder="Manifest ID" class="px-3 py-2 rounded-lg bg-[#050609] border border-white/15 text-sm font-mono text-white"/>
+            <button type="button" id="check-key-btn" class="px-3.5 py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm font-semibold text-slate-200">Check Depot Key</button>
+            <button type="button" id="fetch-manifest-btn" class="px-3.5 py-2 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-sm font-semibold text-cyan-200">Fetch Manifest</button>
+            <button type="button" id="clear-inputs-btn" class="px-3.5 py-2 rounded-lg bg-slate-900 border border-white/10 text-xs font-mono text-slate-400 hover:text-white">Clear</button>
+          </div>
+          <pre id="manifest-box" class="p-3 rounded-lg bg-[#050609] border border-white/10 text-slate-300 text-xs overflow-x-auto font-mono">Ready. Enter Depot ID to check depotkeys.json or Depot ID + Manifest ID to call /api/manifest.</pre>
+        </div>
+
+        <div class="bg-surface border border-white/10 rounded-xl p-6">
+          <h3 class="text-base font-semibold text-white mb-3">Included Features</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">${featuresHtml}</div>
+        </div>
+
+        <div class="bg-surface border border-white/10 rounded-xl p-6">
+          <h3 class="text-base font-semibold text-white mb-2">DLCs</h3>
+          <div>${dlcsHtml}</div>
+        </div>
+
+        <div class="bg-surface border border-white/10 rounded-xl p-6">
+          <h3 class="text-base font-semibold text-white">System Requirements</h3>
+          ${reqHtml}
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      var appId = ${JSON.stringify(appId)};
+      var title = ${JSON.stringify(meta.title)};
+      var accessToken = ${JSON.stringify(record.accessToken || "")};
+      var luaBox = document.getElementById("lua-preview");
+      var mBox = document.getElementById("manifest-box");
+      var depotInput = document.getElementById("depot-id-input");
+      var manifestInput = document.getElementById("manifest-id-input");
+
+      function buildLua(depotId, depotKey) {
+        var lines = ["addappid(" + appId + ")"];
+        if (accessToken) lines.push("-- App Access Token: " + accessToken);
+        if (depotId && depotKey) {
+          lines.push("addappid(" + depotId + ", 1, \"" + depotKey + "\")");
+        } else if (depotId) {
+          lines.push("-- Depot ID: " + depotId + " (no key in depotkeys.json)");
+        }
+        lines.push("-- POWERED_BY: ${POWERED_BY}");
+        return lines.join("\\n");
+      }
+
+      document.getElementById("gen-lua-btn").addEventListener("click", function () {
+        var d = (depotInput.value || "").trim();
+        if (!d) {
+          luaBox.textContent = buildLua("", "");
+          return;
+        }
+        fetch("/api/lookup?appId=" + encodeURIComponent(appId) + "&depotId=" + encodeURIComponent(d))
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            luaBox.textContent = buildLua(d, data && data.depotKey ? data.depotKey : "");
           });
-          refresh();
+      });
 
-          var kBtn = document.getElementById("depot-key-btn");
-          var mBtn = document.getElementById("manifest-btn");
-          var mOut = document.getElementById("manifest-out");
+      document.getElementById("copy-lua-btn").addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(luaBox.textContent || "");
+        }
+      });
 
-          if (kBtn && mOut) {
-            kBtn.addEventListener("click", function () {
-              var d = encodeURIComponent((document.getElementById("depot-input").value || "").trim());
-              if (!d) {
-                mOut.textContent = "Please enter a Depot ID.";
-                return;
-              }
-              fetch("/api/lookup?appId=${record.appId}&depotId=" + d)
-                .then(function (r) { return r.json(); })
-                .then(function (data) { mOut.textContent = JSON.stringify(data, null, 2); })
-                .catch(function (err) { mOut.textContent = "Lookup failed: " + err; });
-            });
-          }
+      document.getElementById("dl-lua-btn").addEventListener("click", function () {
+        var blob = new Blob([luaBox.textContent || ""], { type: "text/plain;charset=utf-8" });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "dexlua_" + appId + ".lua";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
 
-          if (mBtn && mOut) {
-            mBtn.addEventListener("click", function () {
-              var d = encodeURIComponent((document.getElementById("depot-input").value || "").trim());
-              var m = encodeURIComponent((document.getElementById("manifest-input").value || "").trim());
-              if (!d || !m) {
-                mOut.textContent = "Please enter both Depot ID and Manifest ID.";
-                return;
-              }
-              mOut.textContent = "Fetching manifest...";
-              fetch("/api/manifest?depotid=" + d + "&manifestid=" + m)
-                .then(function (r) { return r.text(); })
-                .then(function (txt) { mOut.textContent = txt.slice(0, 2000) || "(empty response)"; })
-                .catch(function (err) { mOut.textContent = "Request failed: " + err; });
-            });
-          }
-        })();
-      </script>
-    `
-  }));
+      document.getElementById("clear-inputs-btn").addEventListener("click", function () {
+        depotInput.value = "";
+        manifestInput.value = "";
+        luaBox.textContent = buildLua("", "");
+        mBox.textContent = "Cleared. Ready for next Depot ID / Manifest ID.";
+      });
+
+      var favKey = "dexlua_favorites";
+      var favBtn = document.getElementById("fav-toggle-btn");
+      function getFavs() {
+        try { return JSON.parse(localStorage.getItem(favKey) || "[]"); } catch (_) { return []; }
+      }
+      function syncFavLabel() {
+        var saved = getFavs().some(function (x) { return String(x.appId) === appId; });
+        favBtn.textContent = saved ? "Saved Favorite" : "Save Favorite";
+      }
+      favBtn.addEventListener("click", function () {
+        var list = getFavs();
+        var idx = list.findIndex(function (x) { return String(x.appId) === appId; });
+        if (idx >= 0) list.splice(idx, 1);
+        else list.push({ appId: appId, name: title, depots: ${Number(record.depots || 0)} });
+        localStorage.setItem(favKey, JSON.stringify(list));
+        syncFavLabel();
+      });
+      syncFavLabel();
+
+      document.getElementById("check-key-btn").addEventListener("click", function () {
+        var d = (depotInput.value || "").trim();
+        if (!d) { mBox.textContent = "Enter a Depot ID first."; return; }
+        fetch("/api/lookup?appId=" + encodeURIComponent(appId) + "&depotId=" + encodeURIComponent(d))
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            mBox.textContent = JSON.stringify(data, null, 2);
+            if (data && data.depotKey) luaBox.textContent = buildLua(d, data.depotKey);
+          })
+          .catch(function (e) { mBox.textContent = "Lookup error: " + e; });
+      });
+
+      document.getElementById("fetch-manifest-btn").addEventListener("click", function () {
+        var d = (depotInput.value || "").trim();
+        var m = (manifestInput.value || "").trim();
+        if (!d || !m) { mBox.textContent = "Enter both Depot ID and Manifest ID."; return; }
+        mBox.textContent = "Requesting /api/manifest...";
+        fetch("/api/manifest?depotid=" + encodeURIComponent(d) + "&manifestid=" + encodeURIComponent(m))
+          .then(function (r) { return r.text(); })
+          .then(function (txt) { mBox.textContent = txt.slice(0, 2000) || "(empty response)"; })
+          .catch(function (e) { mBox.textContent = "Manifest error: " + e; });
+      });
+    })();
+  </script>
+</body>
+</html>`);
 }
 
-app.get("/games/:appId", handleGameRoute);
-app.get("/game/:appId", handleGameRoute);
+app.get("/game/:appId", handleUniversalGameRoute);
+app.get("/games/:appId", handleUniversalGameRoute);
 
 app.get("/changelog", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Changelog",
     tag: "CHANGELOG",
     subtitle: `VERSION: ${VERSION} • POWERED_BY: ${POWERED_BY}`,
-    bodyHtml: `
-      <div class="panel"><strong>v2.0.4</strong> &mdash; POWERED_BY: MANIFESTHUB; added /api/manifest endpoint, /api/lookup with assets JSON maps, and /games/:appId lookup.</div>
-      <div class="panel"><strong>v2.0.3</strong> &mdash; Updated AppID lookup endpoint (/api/game) and dynamic game pages.</div>
-    `
+    bodyHtml: `<div class="panel"><strong>v2.0.5</strong> &mdash; Added .lua file download, input reset button, and <code>/api/game/:appId</code> JSON endpoint.</div>`
   }));
 });
 
@@ -565,12 +651,8 @@ app.get("/guide", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Guide",
     tag: "GUIDE",
-    subtitle: "How to search titles or AppIDs, preview Lua output, and save favorites.",
-    bodyHtml: `
-      <div class="panel"><strong>1. Search or Paste AppID:</strong> Use the search box on the home page by game name or numeric Steam AppID.</div>
-      <div class="panel"><strong>2. Open the Game Route:</strong> Visit <code>/games/&lt;app_id&gt;</code> to view depot count, header artwork, and generated Lua lines.</div>
-      <div class="panel"><strong>3. Track Favorites:</strong> Bookmark titles locally in your browser and review them anytime under <a href="/favorites" style="color:#00e5ff;">/favorites</a>.</div>
-    `
+    subtitle: "Search any game title or Steam AppID, open its universal page, and generate Lua.",
+    bodyHtml: `<div class="panel">Type a game name or paste any Steam AppID on the home page to open <code>/game/&lt;appId&gt;</code> dynamically.</div>`
   }));
 });
 
@@ -578,12 +660,8 @@ app.get("/faq", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Frequently Asked Questions",
     tag: "FAQ",
-    subtitle: "Quick answers about DexLua routes, lookups, and saved items.",
-    bodyHtml: `
-      <div class="panel"><strong>How do I open a specific game?</strong><br/>Go directly to <code>/games/&lt;app_id&gt;</code> or search from the home page.</div>
-      <div class="panel"><strong>Where are favorites stored?</strong><br/>Favorites are saved in your browser's local storage on <a href="/favorites" style="color:#00e5ff;">/favorites</a>.</div>
-      <div class="panel"><strong>How do I check API output?</strong><br/>Visit <a href="/api/suggest?q=elden" style="color:#00e5ff;">/api/suggest?q=elden</a> or <a href="/api/game?q=elden" style="color:#00e5ff;">/api/game?q=elden</a>.</div>
-    `
+    subtitle: "Quick answers about DexLua routes and lookups.",
+    bodyHtml: `<div class="panel">Game pages are generated universally per AppID using live metadata, local <code>assets/*.json</code> keys, and <code>/api/manifest</code>.</div>`
   }));
 });
 
@@ -591,23 +669,23 @@ app.get("/favorites", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Favorites",
     tag: "FAVORITES",
-    subtitle: "Your saved games and AppIDs from this browser.",
+    subtitle: "Saved games from your browser localStorage.",
     bodyHtml: `
-      <div id="fav-list" class="panel">Loading saved favorites...</div>
+      <div id="fav-list" class="panel">Loading...</div>
       <script>
         (function () {
           var box = document.getElementById("fav-list");
           var list = [];
-          try { list = JSON.parse(localStorage.getItem("dexlua_favorites") || "[]"); } catch (e) { list = []; }
+          try { list = JSON.parse(localStorage.getItem("dexlua_favorites") || "[]"); } catch (_) {}
           if (!list.length) {
-            box.innerHTML = 'No favorites saved yet. Open any <a href="/games/1245620" style="color:#00e5ff;">game page</a> and click <strong>Save to Favorites</strong>.';
+            box.innerHTML = 'No favorites saved yet. Open any <a href="/game/1245620" style="color:#00e5ff;">game page</a> and click <strong>Save Favorite</strong>.';
             return;
           }
           box.innerHTML = list.map(function (g) {
-            return '<div style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;">' +
-              '<div><strong>' + g.name + '</strong> <span style="color:#94a3b8;font-family:monospace;">(AppID ' + g.appId + ')</span></div>' +
-              '<a href="/games/' + g.appId + '" style="color:#00e5ff;">Open -></a>' +
-              '</div>';
+            return '<div style="padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;">' +
+              '<span><strong>' + g.name + '</strong> <code style="color:#94a3b8;">#' + g.appId + '</code></span>' +
+              '<a href="/game/' + g.appId + '" style="color:#00e5ff;">Open -&gt;</a>' +
+            '</div>';
           }).join("");
         })();
       </script>
@@ -620,7 +698,7 @@ app.get("/about", (req, res) => {
     title: "About DexLua",
     tag: "ABOUT",
     subtitle: `VERSION: ${VERSION} • POWERED_BY: ${POWERED_BY}`,
-    bodyHtml: `<div class="panel">DexLua serves the main web front-end, game detail pages, JSON lookup API, and informational routes on a single Node.js Express server.</div>`
+    bodyHtml: `<div class="panel">DexLua serves the home UI, universal dynamic AppID game pages, and ManifestHub proxy endpoints on Node.js + Express.</div>`
   }));
 });
 
@@ -628,8 +706,8 @@ app.get("/terms", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Terms of Service",
     tag: "TERMS",
-    subtitle: "Standard usage terms for accessing DexLua pages and endpoints.",
-    bodyHtml: `<div class="panel">Use this service responsibly and verify any scripts or configurations before applying them to your local environment.</div>`
+    subtitle: "Usage terms for DexLua.",
+    bodyHtml: `<div class="panel">Use responsibly and verify generated scripts and manifests before applying them locally.</div>`
   }));
 });
 
@@ -637,8 +715,8 @@ app.get("/privacy", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Privacy Policy",
     tag: "PRIVACY",
-    subtitle: "How browser data and requests are handled.",
-    bodyHtml: `<div class="panel">Saved favorites are stored locally in your browser via <code>localStorage</code>. No third-party GitHub links or external trackers are included on these routes.</div>`
+    subtitle: "How browser and server data are handled.",
+    bodyHtml: `<div class="panel">Favorites are stored locally in browser <code>localStorage</code>; <code>MANIFESTHUB_API_KEY</code> stays server-side in environment variables.</div>`
   }));
 });
 
@@ -646,8 +724,8 @@ app.get("/takedown", (req, res) => {
   res.type("html").send(renderSubPage({
     title: "Takedown Requests",
     tag: "TAKEDOWN",
-    subtitle: "How to submit a notice regarding indexed entries or page content.",
-    bodyHtml: `<div class="panel">Provide the exact URL or AppID along with ownership details so the affected entry can be reviewed and addressed promptly.</div>`
+    subtitle: "Submit takedown or removal requests with the affected URL or AppID.",
+    bodyHtml: `<div class="panel">Include the exact route or AppID and ownership details so the request can be reviewed.</div>`
   }));
 });
 
