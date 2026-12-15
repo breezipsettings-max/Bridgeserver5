@@ -193,6 +193,32 @@
     }
     .btn-accent:hover { background: var(--accent-hover); }
 
+    .search-results-box {
+      max-width: 576px;
+      margin: 14px auto 0;
+      text-align: left;
+      background: var(--surface);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 12px;
+      padding: 12px;
+      display: none;
+    }
+    .search-results-box.visible { display: block; }
+    .result-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      background: rgba(255, 255, 255, 0.02);
+      margin-bottom: 8px;
+    }
+    .result-item:last-child { margin-bottom: 0; }
+    .result-item:hover { border-color: var(--accent-border); }
+    .result-meta { font-size: 12px; color: #94a3b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
     .popular-row {
       margin-top: 28px;
       display: flex;
@@ -402,7 +428,8 @@
     @media (min-width: 768px) { .footer-cols { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
     .footer-col { display: flex; flex-direction: column; gap: 12px; }
     .footer-col h4 { margin: 0 0 4px; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); letter-spacing: 0.08em; }
-    .footer-col span { font-size: 14px; color: #94a3b8; }
+    .footer-col a { font-size: 14px; color: #94a3b8; }
+    .footer-col a:hover { color: #fff; }
 
     .footer-bottom {
       display: flex;
@@ -484,6 +511,7 @@
           <button type="submit" class="btn-accent">Search</button>
         </form>
         <p id="search-feedback" style="margin-top:10px;font-size:13px;color:#67f3ff;min-height:18px;"></p>
+        <div id="search-results" class="search-results-box"></div>
 
         <div class="popular-row">
           <span style="font-size:12px;color:#64748b;margin-right:4px;">Popular right now:</span>
@@ -523,48 +551,48 @@
       </div>
 
       <div class="trending-grid">
-        <div class="game-card" data-appid="2358720" data-name="Black Myth: Wukong">
+        <a class="game-card" href="/game/2358720">
           <div class="game-thumb-wrap">
             <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/2358720/header.jpg" alt="Black Myth: Wukong"/>
             <span class="rank-badge">01</span>
           </div>
           <div class="game-card-body"><h3 class="game-card-title">Black Myth: Wukong</h3></div>
-        </div>
-        <div class="game-card" data-appid="1245620" data-name="Elden Ring">
+        </a>
+        <a class="game-card" href="/game/1245620">
           <div class="game-thumb-wrap">
             <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/1245620/header.jpg" alt="Elden Ring"/>
             <span class="rank-badge">02</span>
           </div>
           <div class="game-card-body"><h3 class="game-card-title">Elden Ring</h3></div>
-        </div>
-        <div class="game-card" data-appid="1091500" data-name="Cyberpunk 2077">
+        </a>
+        <a class="game-card" href="/game/1091500">
           <div class="game-thumb-wrap">
             <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/1091500/header.jpg" alt="Cyberpunk 2077"/>
             <span class="rank-badge">03</span>
           </div>
           <div class="game-card-body"><h3 class="game-card-title">Cyberpunk 2077</h3></div>
-        </div>
-        <div class="game-card" data-appid="1817190" data-name="Marvel Rivals">
+        </a>
+        <a class="game-card" href="/game/1817190">
           <div class="game-thumb-wrap">
             <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/1817190/header.jpg" alt="Marvel Rivals"/>
             <span class="rank-badge">04</span>
           </div>
           <div class="game-card-body"><h3 class="game-card-title">Marvel Rivals</h3></div>
-        </div>
-        <div class="game-card" data-appid="553850" data-name="Helldivers 2">
+        </a>
+        <a class="game-card" href="/game/553850">
           <div class="game-thumb-wrap">
             <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/553850/header.jpg" alt="Helldivers 2"/>
             <span class="rank-badge">05</span>
           </div>
           <div class="game-card-body"><h3 class="game-card-title">Helldivers 2</h3></div>
-        </div>
-        <div class="game-card" data-appid="2567870" data-name="Phantom Blade Zero">
+        </a>
+        <a class="game-card" href="/game/2567870">
           <div class="game-thumb-wrap">
             <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/2567870/header.jpg" alt="Phantom Blade Zero"/>
             <span class="rank-badge">06</span>
           </div>
           <div class="game-card-body"><h3 class="game-card-title">Phantom Blade Zero</h3></div>
-        </div>
+        </a>
       </div>
     </section>
 
@@ -711,31 +739,31 @@
       <div class="footer-cols">
         <div class="footer-col">
           <h4>[01] POPULAR_INDEX</h4>
-          <span>Black Myth: Wukong</span>
-          <span>Elden Ring</span>
-          <span>Cyberpunk 2077</span>
-          <span>Apex Legends</span>
+          <a href="/game/2358720">Black Myth: Wukong</a>
+          <a href="/game/1245620">Elden Ring</a>
+          <a href="/game/1091500">Cyberpunk 2077</a>
+          <a href="/game/1172470">Apex Legends</a>
         </div>
         <div class="footer-col">
           <h4>[02] KNOWLEDGE_BASE</h4>
-          <span>Lua Script Execution</span>
-          <span>Manifest Unlock Protocol</span>
-          <span>Source Code Repository</span>
-          <span>System Logs</span>
+          <a href="#faq">Lua Script Execution</a>
+          <a href="#guide">Manifest Unlock Protocol</a>
+          <a href="#trending">Source Code Repository</a>
+          <a href="#features">System Logs</a>
         </div>
         <div class="footer-col">
           <h4>[03] RESOURCES</h4>
-          <span>Denuvo Status</span>
-          <span>DLC Integration</span>
-          <span>SteamDB Link</span>
-          <span>Public API Access</span>
+          <a href="#faq">Denuvo Status</a>
+          <a href="#faq">DLC Integration</a>
+          <a href="#trending">SteamDB Link</a>
+          <a href="/api/game">Public API Access</a>
         </div>
         <div class="footer-col">
           <h4>[04] PROTOCOLS</h4>
-          <span>DMCA Takedown</span>
-          <span>Privacy Policy</span>
-          <span>Terms of Service</span>
-          <span>About System</span>
+          <a href="#top">DMCA Takedown</a>
+          <a href="#top">Privacy Policy</a>
+          <a href="#top">Terms of Service</a>
+          <a href="#top">About System</a>
         </div>
       </div>
 
@@ -775,21 +803,99 @@
       });
     });
 
-    var feedback = document.getElementById("search-feedback");
+    var form = document.getElementById("search-form");
     var input = document.getElementById("search-input");
+    var feedback = document.getElementById("search-feedback");
+    var resultsBox = document.getElementById("search-results");
 
-    document.getElementById("search-form").addEventListener("submit", function (e) {
+    function renderGameLinks(games, query) {
+      resultsBox.innerHTML = "";
+      var digits = query.replace(/\D/g, "");
+      var list = Array.isArray(games) ? games.slice() : [];
+
+      if (digits && !list.some(function (g) { return String(g.appId) === digits; })) {
+        list.unshift({
+          appId: digits,
+          name: "Steam App " + digits,
+          depots: 2,
+          url: "/game/" + digits
+        });
+      }
+
+      if (!list.length) {
+        resultsBox.classList.remove("visible");
+        return;
+      }
+
+      list.forEach(function (game) {
+        var link = document.createElement("a");
+        link.className = "result-item";
+        link.href = game.url || ("/game/" + game.appId);
+
+        var left = document.createElement("div");
+        var title = document.createElement("div");
+        title.style.fontWeight = "600";
+        title.style.color = "#fff";
+        title.style.fontSize = "14px";
+        title.textContent = game.name;
+
+        var meta = document.createElement("div");
+        meta.className = "result-meta";
+        meta.textContent = "game/" + game.appId + " · " + (game.depots || 2) + " depots";
+
+        left.appendChild(title);
+        left.appendChild(meta);
+
+        var cta = document.createElement("span");
+        cta.style.fontSize = "12px";
+        cta.style.color = "var(--accent)";
+        cta.style.fontWeight = "600";
+        cta.textContent = "Open ->";
+
+        link.appendChild(left);
+        link.appendChild(cta);
+        resultsBox.appendChild(link);
+      });
+
+      resultsBox.classList.add("visible");
+    }
+
+    async function runLookup(rawQuery) {
+      var q = String(rawQuery || "").trim();
+      if (!q) {
+        feedback.textContent = "Enter a game title or Steam AppID first.";
+        resultsBox.classList.remove("visible");
+        return;
+      }
+
+      feedback.textContent = 'Looking up "' + q + '" in indexed Steam depots...';
+
+      try {
+        var res = await fetch("/api/game?q=" + encodeURIComponent(q));
+        if (!res.ok) {
+          throw new Error("HTTP " + res.status);
+        }
+        var data = await res.json();
+        var count = Array.isArray(data.games) ? data.games.length : 0;
+        feedback.textContent = 'Found ' + count + ' match(es) for "' + q + '":';
+        renderGameLinks(data.games || [], q);
+      } catch (err) {
+        feedback.textContent = 'Direct route ready for "' + q + '" — opening /game/' + q.replace(/\D/g, "") + ":";
+        renderGameLinks([], q);
+      }
+    }
+
+    form.addEventListener("submit", function (e) {
       e.preventDefault();
-      var q = input.value.trim();
-      feedback.textContent = q ? 'Looking up "' + q + '" in indexed Steam depots...' : "Enter a game title or Steam AppID first.";
+      runLookup(input.value);
     });
 
-    document.querySelectorAll("[data-appid]").forEach(function (el) {
-      el.addEventListener("click", function () {
-        var name = el.dataset.name || "Game";
-        var appid = el.dataset.appid || "";
-        input.value = name + " (" + appid + ")";
-        feedback.textContent = "Selected " + name + " — AppID: " + appid;
+    document.querySelectorAll(".game-chip[data-appid]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        var appid = chip.dataset.appid || "";
+        var name = chip.dataset.name || appid;
+        input.value = appid;
+        runLookup(appid || name);
       });
     });
   </script>
