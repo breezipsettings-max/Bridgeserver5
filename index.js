@@ -48,6 +48,119 @@ function resolveAssetFile(reqPath) {
   return null;
 }
 
+function buildSearchFallbackScript() {
+  return `
+<script>
+(function () {
+  function wireSearch() {
+    var input = document.querySelector('input[placeholder*="Search a game"]');
+    if (!input) return;
+    var container = input.parentElement;
+    var button = container ? container.querySelector("button") : null;
+    if (input.dataset.dexWired) return;
+    input.dataset.dexWired = "1";
+
+    var resultsBox = document.createElement("div");
+    resultsBox.id = "dex-search-results";
+    resultsBox.style.cssText = "position:absolute;left:0;right:0;top:calc(100% + 8px);background:#0f111a;border:1px solid rgba(255,255,255,0.12);border-radius:12px;padding:8px;z-index:60;display:none;text-align:left;box-shadow:0 12px 30px rgba(0,0,0,0.65);";
+    if (container && container.parentElement) {
+      container.parentElement.style.position = "relative";
+      container.parentElement.appendChild(resultsBox);
+    }
+
+    function renderMatches(items, rawQuery) {
+      var digits = String(rawQuery || "").replace(/\\D/g, "");
+      var html = "";
+
+      if (items && items.length) {
+        html += items.slice(0, 6).map(function (g) {
+          return '<a href="' + g.url + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#f1f5f9;text-decoration:none;font-size:14px;border-bottom:1px solid rgba(255,255,255,0.05);">' +
+            '<span><strong>' + g.name + '</strong> <span style="color:#94a3b8;font-family:monospace;font-size:12px;">#' + g.appId + '</span></span>' +
+            '<span style="color:#00e5ff;font-size:12px;font-family:monospace;">' + g.depots + ' depots -></span>' +
+          '</a>';
+        }).join("");
+      }
+
+      if (digits) {
+        var alreadyListed = items && items.some(function (g) { return g.appId === digits; });
+        if (!alreadyListed) {
+          html += '<a href="/game/' + digits + '" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:8px;color:#67f3ff;text-decoration:none;font-size:14px;">' +
+            '<span>Open AppID <strong>' + digits + '</strong></span>' +
+            '<span style="font-size:12px;font-family:monospace;">Go -></span>' +
+          '</a>';
+        }
+      }
+
+      if (!html) {
+        html = '<div style="padding:10px 12px;color:#94a3b8;font-size:13px;">No matching game in preset list. Paste a numeric AppID and hit Enter to open /game/&lt;id&gt;.</div>';
+      }
+
+      resultsBox.innerHTML = html;
+      resultsBox.style.display = "block";
+    }
+
+    function runSearch(goFirst) {
+      var q = String(input.value || "").trim();
+      var digits = q.replace(/\\D/g, "");
+      if (!q) {
+        resultsBox.style.display = "none";
+        return;
+      }
+      fetch("/api/game?q=" + encodeURIComponent(q))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          var list = (data && data.games) || [];
+          if (goFirst) {
+            if (list.length) {
+              window.location.href = list[0].url;
+              return;
+            }
+            if (digits) {
+              window.location.href = "/game/" + digits;
+              return;
+            }
+          }
+          renderMatches(list, q);
+        })
+        .catch(function () {
+          if (goFirst && digits) {
+            window.location.href = "/game/" + digits;
+          } else {
+            renderMatches([], q);
+          }
+        });
+    }
+
+    input.addEventListener("input", function () { runSearch(false); });
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runSearch(true);
+      }
+    });
+    if (button) {
+      button.addEventListener("click", function (e) {
+        e.preventDefault();
+        runSearch(true);
+      });
+    }
+    document.addEventListener("click", function (e) {
+      if (!resultsBox.contains(e.target) && e.target !== input && e.target !== button) {
+        resultsBox.style.display = "none";
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", wireSearch);
+  } else {
+    wireSearch();
+  }
+  setTimeout(wireSearch, 600);
+})();
+</script>`;
+}
+
 function renderSubPage({ title, tag, subtitle, bodyHtml }) {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -122,14 +235,26 @@ app.get("/", (req, res) => {
   if (!mainFile) {
     return res.status(404).send("Main HTML file not found. Place Help — first.txt or public/index.html in the project.");
   }
-  res.sendFile(mainFile);
+  const html = fs.readFileSync(mainFile, "utf8");
+  const injected = html.includes("</body>")
+    ? html.replace("</body>", `${buildSearchFallbackScript()}\n</body>`)
+    : `${html}\n${buildSearchFallbackScript()}`;
+  res.type("html").send(injected);
 });
 
 app.get("/api/game", (req, res) => {
   const q = String(req.query.q || "").trim().toLowerCase();
-  const matches = q
+  const digits = q.replace(/\D/g, "");
+  let matches = q
     ? GAMES.filter((g) => g.appId.includes(q) || g.name.toLowerCase().includes(q))
-    : GAMES;
+    : GAMES.slice();
+
+  if (digits && !matches.some((g) => g.appId === digits)) {
+    matches = [
+      { appId: digits, name: `Steam App ${digits}`, depots: 2, denuvo: false },
+      ...matches
+    ];
+  }
 
   res.json({
     query: q,
